@@ -28,14 +28,15 @@ const SUDO_PROMPT = 'sshq_sudo_prompt:';
 const ALL_SERVERS = '--all';
 const GLOBAL_KEY = '_global';
 // AI가 사용자 몰래 권한·접속정보를 바꾸거나 비밀번호를 보지 않도록, 이 명령들은 Claude Code 설정에
-// 그 명령의 ask(승인 받고 실행) 또는 deny(실행 금지) 규칙이 있어야 실행한다. 사람이나 봇 프로그램이 직접 실행하는 것은 막지 않는다
+// 그 명령의 ask(승인 받고 실행) 또는 deny(실행 금지) 규칙이 있어야 실행한다. 사람이나 봇 프로그램이 직접 실행하면 검사하지 않는다
+const isInsideClaudeCode = process.env.CLAUDECODE === '1';
 const guardRulesFor = (command) => (process.platform === 'win32'
   ? [`Bash(sshq ${command} *)`, `PowerShell(sshq ${command} *)`]
   : [`Bash(sshq ${command} *)`]);
 // 접속정보는 대화·명령줄에 남지 않도록 set-auth의 표준 입력(JSON)으로만 받는다
 const AUTH_FIELDS = ['host', 'port', 'user', 'password', 'key', 'passphrase'];
 const SECRET_FIELDS = ['password', 'passphrase'];
-// set-auth·remove 전에 sshq.json을 여기에 백업한다
+// set-auth·remove·ui 저장 전에 sshq.json을 여기에 백업한다
 const CONFIG_BACKUP_DIR = path.join(BACKUP, '_sshq_json');
 
 const fail = (msg, code = 1) => { console.error(msg); process.exit(code); };
@@ -71,6 +72,7 @@ const USAGE = `사용법:
   sshq set <별칭> projects <a,b>         프로젝트 목록 전체를 바꿈 (+ 없이 하나만 쓰면 그 하나만 남음)
   sshq set <별칭> <root|desc|mode|mirror> <값>   수정, 빈 값("")이면 비우기 (mode는 readonly 또는 "", mirror는 off 또는 "")
   sshq new <별칭> [root] [설명]           새 서버 양식 추가 (접속정보는 빈칸)
+  sshq ui [--auth]                       별칭을 브라우저 표로 보고 수정, --auth는 비밀번호까지 표시 (사용자가 직접 실행)
   sshq show [별칭]                       별칭 정보를 JSON으로 (비밀번호는 있는지만)
   sshq show-secret <별칭>                별칭 정보를 비밀번호·passphrase까지 JSON으로 (사용자 승인 필요)
   sshq set-auth <별칭> < 접속정보.json    host·port·user·password·key·passphrase를 표준 입력으로 바꾸기 (사용자 승인 필요)
@@ -78,28 +80,39 @@ const USAGE = `사용법:
   sshq version                           설치된 버전과 새 버전 확인
   sshq update                            새 버전으로 업데이트`;
 
-const CMDS = ['ls', 'get', 'diff', 'put', 'restore', 'del', 'clean', 'backup', 'mirror', 'log', 'exec', 'sudo', 'sudo-allow', 'sudo-remove', 'secret-allow', 'secret-remove', 'decrypt', 'encrypt', 'set', 'new', 'show', 'show-secret', 'set-auth', 'remove', 'version', 'update', 'help'];
+const CMDS = ['ls', 'get', 'diff', 'put', 'restore', 'del', 'clean', 'backup', 'mirror', 'log', 'exec', 'sudo', 'sudo-allow', 'sudo-remove', 'secret-allow', 'secret-remove', 'decrypt', 'encrypt', 'set', 'new', 'ui', 'show', 'show-secret', 'set-auth', 'remove', 'version', 'update', 'help'];
 const argv = process.argv.slice(2);
 if (argv[0] === 'help' || argv[0] === '-h' || argv[0] === '--help') { console.log(USAGE); process.exit(0); }
 
+// all에는 서버 별칭만 둔다. 전체 서버 설정은 저장할 때 다시 합친다
 let all;
+let globalSettings;
 try {
-  all = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+  loadConfig();
 } catch (e) {
-  fail(`sshq.json 오류: ${e.message}`);
+  fail(e.message);
 }
-// all에는 서버 별칭만 남긴다. 전체 서버 설정은 저장할 때 다시 합친다
-const globalSettings = { sudo: [], ...all[GLOBAL_KEY] };
-delete all[GLOBAL_KEY];
-// 빠진 항목만 빈칸으로 채운다 (있는 값은 그대로). 다음 저장 때 파일에도 반영된다
-for (const c of Object.values(all)) {
-  c.root ??= '';
-  c.projects ??= [];
-  c.desc ??= '';
-  c.mode ??= '';
-  c.mirror ??= '';
-  c.sudo ??= [];
-  c.secrets ??= [];
+
+function loadConfig() {
+  let savedConfig;
+  try {
+    savedConfig = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+  } catch (e) {
+    throw new Error(`sshq.json 오류: ${e.message}`);
+  }
+  const { [GLOBAL_KEY]: savedGlobalSettings, ...savedServers } = savedConfig;
+  globalSettings = { sudo: [], ...savedGlobalSettings };
+  all = savedServers;
+  // 빠진 항목만 빈칸으로 채운다 (있는 값은 그대로). 다음 저장 때 파일에도 반영된다
+  for (const c of Object.values(all)) {
+    c.root ??= '';
+    c.projects ??= [];
+    c.desc ??= '';
+    c.mode ??= '';
+    c.mirror ??= '';
+    c.sudo ??= [];
+    c.secrets ??= [];
+  }
 }
 const save = () => fs.writeFileSync(FILE, JSON.stringify({ [GLOBAL_KEY]: globalSettings, ...all }, null, 2) + '\n', { mode: 0o600 });
 
@@ -1117,9 +1130,8 @@ function cmdSudoList(listAction, sudoTarget, sudoCommand) {
   const entry = sudoCommand.trim().split(/\s+/).join(' ');
   if (listAction === 'sudo-allow') {
     requireGuardRules('sudo-allow');
-    const pipeSegments = splitPipes(entry);
-    if (!pipeSegments || pipeSegments.length > 1 || /["'\\]/.test(entry)) fail('sudo 승인은 명령과 인자만 쓸 수 있습니다. 예: pm2 restart');
-    if (entry.split(' ')[0] === 'sudo') fail('sudo를 뺀 명령만 쓰세요. 예: pm2');
+    const entryProblem = sudoEntryProblem(entry);
+    if (entryProblem) fail(entryProblem);
     sudoOwner.sudo = [...new Set([...sudoOwner.sudo, entry])];
   } else {
     if (!sudoOwner.sudo.includes(entry)) fail(`승인 목록에 없습니다: ${entry} (승인된 명령: ${sudoOwner.sudo.join(', ') || '없음'})`);
@@ -1131,7 +1143,15 @@ function cmdSudoList(listAction, sudoTarget, sudoCommand) {
   console.log(`${forAllServers ? '모든 서버' : sudoTarget} sudo 승인 목록: ${sudoOwner.sudo.join(', ') || '없음'}${alsoGlobal}`);
 }
 
+function sudoEntryProblem(entry) {
+  const pipeSegments = splitPipes(entry);
+  if (!pipeSegments || pipeSegments.length > 1 || /["'\\]/.test(entry)) return 'sudo 승인은 명령과 인자만 쓸 수 있습니다. 예: pm2 restart';
+  if (entry.split(' ')[0] === 'sudo') return 'sudo를 뺀 명령만 쓰세요. 예: pm2';
+  return '';
+}
+
 function requireGuardRules(command) {
+  if (!isInsideClaudeCode) return;
   let claudePermissions = {};
   try {
     claudePermissions = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8')).permissions || {};
@@ -1160,7 +1180,6 @@ function cmdShowSecret(alias) {
 }
 
 // 표준 입력의 JSON에서 들어온 항목만 바꾼다. password·key·passphrase는 빈 문자열이면 그대로 두고 null이면 지운다
-// host·port가 바뀌면 다른 서버이므로 저장된 서버 지문을 지운다
 function cmdSetAuth(alias) {
   requireGuardRules('set-auth');
   if (!all[alias]) fail(`별칭 없음: ${alias} (먼저 sshq new ${alias || '<별칭>'})`);
@@ -1175,12 +1194,17 @@ function cmdSetAuth(alias) {
     changedFields.push(field);
   }
   if (!changedFields.length) return console.log(`바뀐 항목 없음: ${alias}`);
-  if (changedFields.includes('host') || changedFields.includes('port')) server.hostkey = '';
+  forgetHostkeyIfMoved(server, changedFields);
   backupConfigFile();
   save();
   logAct(alias, 'set-auth', changedFields.join(','));
   console.log(`${alias} 접속정보 바꿈: ${changedFields.join(', ')}`);
   console.log(JSON.stringify(publicServerInfo(alias), null, 2));
+}
+
+// host·port가 바뀌면 다른 서버이므로 저장된 서버 지문을 지운다
+function forgetHostkeyIfMoved(server, changedFields) {
+  if (changedFields.includes('host') || changedFields.includes('port')) server.hostkey = '';
 }
 
 function cmdRemove(alias) {
@@ -1239,12 +1263,14 @@ function publicServerInfo(alias) {
 
 const authLabel = (server) => (server.key ? '키' : server.password ? '비밀번호' : server.host ? 'agent' : '');
 
+const newServer = () => ({ host: '', port: 22, user: '', password: '', key: '', root: '', projects: [], desc: '', mode: '', mirror: '', sudo: [], secrets: [] });
+
 function cmdSetNew(cmd, name, a, b) {
   if (cmd === 'new') {
     if (!name) fail('사용법: sshq new <별칭> [root] [설명]');
     if (all[name]) fail(`이미 있는 별칭: ${name}`);
     if (name === GLOBAL_KEY || name === ALL_SERVERS) fail(`별칭으로 쓸 수 없는 이름: ${name}`);
-    all[name] = { host: '', port: 22, user: '', password: '', key: '', root: a || '', projects: [], desc: b || '', mode: '', mirror: '', sudo: [] };
+    all[name] = { ...newServer(), root: a || '', desc: b || '' };
   } else {
     if (!name || !a || b === undefined) fail(`사용법: sshq set <별칭> <${EDITABLE.join('|')}> <값>`);
     if (!all[name]) fail(`별칭 없음: ${name} (있는 별칭: ${Object.keys(all).join(', ')})`);
@@ -1268,6 +1294,65 @@ function cmdSetNew(cmd, name, a, b) {
   console.log(`${name} = ${JSON.stringify(shownServer)}${shownServer.host && shownServer.user && shownServer.auth ? '' : ' (접속정보 미입력)'}`);
 }
 
+// ---------- 표 화면 (ui) ----------
+// 비밀번호를 보고 접속정보를 바꾸는 사용자용 화면. AI 실행은 Claude Code 설정의 deny 규칙으로 막는다
+function cmdUi(uiOption) {
+  if (uiOption && uiOption !== '--auth') fail('사용법: sshq ui [--auth]');
+  const { startAliasUi } = require(path.join(DIR, 'ui', 'server.js'));
+  startAliasUi({
+    toolName: 'sshq',
+    itemName: '서버',
+    columns: UI_COLUMNS,
+    reservedNames: CMDS,
+    showSecrets: uiOption === '--auth',
+    readAliases: () => { loadConfig(); return all; },
+    newAliasConfig: newServer,
+    saveAliases: saveUiServers,
+  });
+}
+
+const UI_COLUMNS = [
+  { name: 'desc', label: '설명', kind: 'text' },
+  { name: 'host', label: '서버 주소', kind: 'text' },
+  { name: 'port', label: '포트', kind: 'number', defaultValue: 22 },
+  { name: 'user', label: '계정', kind: 'text' },
+  { name: 'password', label: '비밀번호', kind: 'secret' },
+  { name: 'root', label: '시작 폴더', kind: 'text' },
+  { name: 'projects', label: '프로젝트', kind: 'list' },
+  { name: 'mode', label: '모드', kind: 'select', options: [{ value: '', label: '읽기·쓰기' }, { value: 'readonly', label: '읽기 전용' }] },
+  { name: 'mirror', label: '코드 사본', kind: 'select', options: [{ value: '', label: '받기' }, { value: 'off', label: '제외' }] },
+  { name: 'sudo', label: 'sudo 명령', kind: 'list', checkValue: sudoEntryProblem },
+  { name: 'secrets', label: '복호화 키', kind: 'list', checkValue: (secretEntry) => (isSecretEntry(secretEntry) ? '' : '<파일>:<변수> 형식') },
+  { name: 'key', label: '키 파일 경로', kind: 'text' },
+  { name: 'passphrase', label: '키 암호', kind: 'secret' },
+];
+
+function saveUiServers(nextServers, changeLog) {
+  const backupFile = backupConfigFile();
+  for (const { act, alias, changedFields } of changeLog) {
+    if (act === 'remove') continue;
+    forgetHostkeyIfMoved(nextServers[alias], changedFields);
+    if (changedFields.includes('secrets')) nextServers[alias].secrets = nextServers[alias].secrets.map((secretEntry) => normalizeSecretEntry(nextServers[alias], secretEntry));
+  }
+  all = nextServers;
+  save();
+  for (const { act, alias, previousAlias = alias, changedFields } of changeLog) {
+    if (act === 'remove') removeMirror(alias);
+    if (previousAlias !== alias) renameAliasFiles(previousAlias, alias);
+    const renamedFrom = previousAlias !== alias ? `별칭 ${previousAlias} → ${alias} ` : '';
+    logAct(alias, `ui-${act}`, `${renamedFrom}${changedFields.join(',')} (sshq.json 백업 ${backupFile})`);
+  }
+}
+
+// 별칭 이름으로 나뉜 사본·백업·기록을 새 이름으로 옮긴다. 새 이름의 것이 이미 있으면 그대로 둔다
+function renameAliasFiles(previousAlias, alias) {
+  const aliasFiles = [WORK, BACKUP, MIRROR].map((dir) => [path.join(dir, previousAlias), path.join(dir, alias)]);
+  aliasFiles.push([path.join(LOG, `${previousAlias}.log`), path.join(LOG, `${alias}.log`)]);
+  for (const [previousPath, nextPath] of aliasFiles) {
+    if (fs.existsSync(previousPath) && !fs.existsSync(nextPath)) fs.renameSync(previousPath, nextPath);
+  }
+}
+
 // ---------- 암복호화 (secret-allow·secret-remove·decrypt·encrypt) ----------
 // 서버 설정 파일(.env 등)의 키를 sshq 밖으로 내보내지 않고 복호화·암호화에만 쓴다. 키 값은 화면·파일·기록 어디에도 쓰지 않는다.
 // 키는 별칭마다 허용 목록(secrets: "<파일>:<변수>")에 있는 것만 읽는다. 목록은 secret-allow 로만 넣고, 그 명령은 승인 규칙이 있어야 실행한다.
@@ -1282,8 +1367,7 @@ function cmdSecretList(listAction, alias, secretEntry) {
   if (!alias || !secretEntry) fail(`사용법: sshq ${listAction} <별칭> <파일>:<변수>`);
   const server = all[alias];
   if (!server) fail(`별칭 없음: ${alias} (있는 별칭: ${Object.keys(all).join(', ')})`);
-  const { filePath, variableName } = parseSecretEntry(server, secretEntry);
-  const normalizedEntry = `${filePath}:${variableName}`;
+  const normalizedEntry = normalizeSecretEntry(server, secretEntry);
   if (listAction === 'secret-allow') {
     requireGuardRules('secret-allow');
     server.secrets = [...new Set([...server.secrets, normalizedEntry])];
@@ -1377,7 +1461,6 @@ function buildTableJob(tableFile) {
 // 사람이 직접 실행했거나 마스킹 통로를 지나는 Claude Code 안이면 화면에 찍어도 된다. 그 밖의 AI 대화에는 개인정보가 그대로 가므로 파일로만 쓴다
 function ensurePlainOutputAllowed(outFile) {
   if (outFile) return;
-  const isInsideClaudeCode = process.env.CLAUDECODE === '1';
   const isThroughMaskingGateway = /^http:\/\/127\.0\.0\.1:\d+/.test(process.env.ANTHROPIC_BASE_URL || '');
   if (isInsideClaudeCode && !isThroughMaskingGateway) fail('마스킹 통로를 지나지 않는 Claude Code 에서는 푼 값을 화면에 찍지 않습니다. --out <파일> 로 받으세요.');
 }
@@ -1427,9 +1510,19 @@ async function readAliasKeys(alias, aliasKeyFroms, keyValues) {
   }
 }
 
-function parseSecretEntry(server, secretEntry) {
+function isSecretEntry(secretEntry) {
   const lastColon = secretEntry.lastIndexOf(':');
-  if (lastColon <= 0 || lastColon === secretEntry.length - 1) fail(`<파일>:<변수> 모양이어야 합니다: ${secretEntry}`);
+  return lastColon > 0 && lastColon < secretEntry.length - 1;
+}
+
+function normalizeSecretEntry(server, secretEntry) {
+  const { filePath, variableName } = parseSecretEntry(server, secretEntry);
+  return `${filePath}:${variableName}`;
+}
+
+function parseSecretEntry(server, secretEntry) {
+  if (!isSecretEntry(secretEntry)) fail(`<파일>:<변수> 모양이어야 합니다: ${secretEntry}`);
+  const lastColon = secretEntry.lastIndexOf(':');
   return { filePath: remotePath(server, secretEntry.slice(0, lastColon)), variableName: secretEntry.slice(lastColon + 1) };
 }
 
@@ -1693,6 +1786,7 @@ async function main() {
     case 'encrypt': return cmdEncrypt(argv.slice(1));
     case 'set':
     case 'new': return cmdSetNew(a0, a1, a2, a3);
+    case 'ui': return cmdUi(a1);
     case 'show': return cmdShow(a1);
     case 'show-secret': return cmdShowSecret(a1);
     case 'set-auth': return cmdSetAuth(a1);

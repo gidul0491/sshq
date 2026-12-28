@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#ffffff, #1b1c1f);
+  --surface: light-dark(#f5f6f8, #25272b);
+  --border: light-dark(#dfe2e7, #383b41);
+  --text: light-dark(#1d2129, #e6e8ec);
+  --muted: light-dark(#6b7280, #9aa1ad);
+  --accent: light-dark(#2459d6, #7ba2ff);
+  --accent-text: light-dark(#ffffff, #10131a);
+  --changed: light-dark(#fff3cd, #4a3f1a);
+  --added: light-dark(#e8f6ec, #1f3527);
+  --error: light-dark(#fde2e1, #552623);
+  --error-text: light-dark(#b3261e, #ff9c94);
+  --row-height: 32px;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--background); color: var(--text); font: 13px/1.4 system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+.toolbar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.toolbar h1 { margin: 0 8px 0 0; font-size: 15px; white-space: nowrap; }
+#search { width: 260px; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: inherit; font: inherit; }
+#message { flex: 1; margin: 0 4px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#message.is-error { color: var(--error-text); }
+button { height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.table-area { flex: 1; overflow: auto; }
+table { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: 0; }
+th, td { height: var(--row-height); padding: 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--background); }
+thead th { position: sticky; top: 0; z-index: 3; background: var(--surface); }
+thead button { display: flex; align-items: center; justify-content: space-between; gap: 4px; width: 100%; height: 100%; padding: 0 8px; border: 0; border-radius: 0; background: none; font-weight: 600; }
+.sort-mark { color: var(--muted); font-size: 11px; }
+[aria-sort="ascending"] .sort-mark, [aria-sort="descending"] .sort-mark { color: var(--accent); }
+.alias-cell { position: sticky; left: 0; z-index: 2; font-weight: 600; }
+thead .alias-cell { z-index: 4; }
+
+td.field:not(.alias-cell) { position: relative; }
+td.field:not(.alias-cell):focus-within { z-index: 1; }
+td.field input, td.field select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; text-overflow: ellipsis; }
+td.field input:focus { background: var(--background); }
+td.field input::placeholder { color: var(--muted); }
+input.is-hidden-secret { -webkit-text-security: disc; }
+td.is-changed, td.is-changed input:focus { background: var(--changed); }
+tr.is-added td { background: var(--added); }
+td.has-error, tr.is-added td.has-error, td.has-error input:focus { background: var(--error); }
+tr.is-removed td.field { color: var(--muted); text-decoration: line-through; }
+tr.is-removed td.field input, tr.is-removed td.field select { text-decoration: inherit; }
+.row-action { position: sticky; right: 0; z-index: 2; border-left: 1px solid var(--border); text-align: center; }
+thead .row-action { z-index: 4; }
+td.row-action button { height: 24px; padding: 0 8px; background: none; color: var(--muted); font-size: 12px; }
+#empty { padding: 40px; color: var(--muted); text-align: center; }
