@@ -4,7 +4,9 @@ const ACTIVE_REPORT_INTERVAL_MS = 30 * 1000;
 const MIN_COLUMN_LETTERS = 6;
 const MAX_COLUMN_LETTERS = 38;
 const LETTER_WIDTH_PX = 7.4;
-const EXPANDED_CELL_MAX_PX = 640;
+const ACTION_COLUMN_WIDTH_PX = 64;
+const EXPANDED_CELL_WIDTH_PX = 480;
+const EXPANDED_CELL_GAP_PX = 8;
 
 const $ = (elementId) => document.getElementById(elementId);
 let table; // 서버가 준 표 설명 (columns, showSecrets 등)
@@ -50,7 +52,10 @@ function createRow({ rowKey, savedValues, savedSecrets, isAdded }) {
 
 function drawHeadings() {
   const widthElements = columns.map((column) => createWidthElement(columnWidth(column)));
-  $('widths').replaceChildren(...widthElements, createWidthElement(64));
+  const tableArea = document.querySelector('.table-area');
+  tableArea.style.setProperty('--alias-width', widthElements[0].style.width);
+  tableArea.style.setProperty('--action-width', `${ACTION_COLUMN_WIDTH_PX}px`);
+  $('widths').replaceChildren(...widthElements, createWidthElement(ACTION_COLUMN_WIDTH_PX));
   $('headings').replaceChildren(...columns.map(createHeading), createActionHeading());
 }
 
@@ -150,9 +155,9 @@ function createSelect(column) {
 }
 
 function createTextInput(row, column) {
-  const input = document.createElement('input');
+  const input = document.createElement('textarea');
   const isHiddenSecret = column.kind === 'secret' && !table.showSecrets;
-  Object.assign(input, { type: 'text', autocomplete: 'off', spellcheck: false });
+  Object.assign(input, { rows: 1, autocomplete: 'off', spellcheck: false });
   if (column.kind === 'number') input.inputMode = 'numeric';
   // 비밀번호 관리 프로그램이 저장하겠다고 묻지 않게 한다
   input.setAttribute('data-1p-ignore', '');
@@ -160,14 +165,58 @@ function createTextInput(row, column) {
   input.classList.toggle('is-hidden-secret', isHiddenSecret);
   if (isHiddenSecret && row.savedSecrets.includes(column.name)) input.placeholder = '있음';
   input.addEventListener('focus', () => expandInput(input));
-  input.addEventListener('blur', () => { input.style.width = ''; });
+  input.addEventListener('input', () => { removeLineBreaks(input); expandInput(input); });
+  input.addEventListener('blur', () => { collapseInput(input); input.scrollTo(0, 0); });
   input.addEventListener('paste', (event) => pasteCells(event, row, column));
   return input;
 }
 
-// 칸보다 긴 값은 고치는 동안 넓혀 보여 준다
+// 셀보다 긴 값은 고치는 동안 여러 줄로 펼친다. 고정된 별칭·삭제 열에 가리지 않게 그 사이에 두고, 별칭은 제 셀에서 펼친다
 function expandInput(input) {
-  if (input.scrollWidth > input.clientWidth) input.style.width = `${Math.min(input.scrollWidth + 16, EXPANDED_CELL_MAX_PX)}px`;
+  const scrolledTopPx = input.scrollTop;
+  collapseInput(input);
+  if (input.scrollWidth <= input.clientWidth) return;
+  const cell = input.parentElement;
+  const cellBox = cell.getBoundingClientRect();
+  const visibleArea = visibleFieldArea();
+  const leftLimitPx = cell.classList.contains('alias-cell') ? cellBox.left : visibleArea.left;
+  const widthPx = Math.min(Math.max(EXPANDED_CELL_WIDTH_PX, cellBox.width), visibleArea.right - leftLimitPx);
+  const leftPx = Math.max(Math.min(cellBox.left, visibleArea.right - widthPx), leftLimitPx);
+  input.classList.add('is-expanded');
+  Object.assign(input.style, { width: `${widthPx}px`, left: `${leftPx - cellBox.left}px`, height: '0' });
+  const contentHeightPx = input.scrollHeight + input.offsetHeight - input.clientHeight;
+  const heightBelowPx = visibleArea.bottom - cellBox.top;
+  const heightAbovePx = cellBox.bottom - visibleArea.top;
+  const opensUpward = contentHeightPx > heightBelowPx && heightAbovePx > heightBelowPx;
+  input.classList.toggle('is-upward', opensUpward);
+  input.style.height = `${Math.min(contentHeightPx, opensUpward ? heightAbovePx : heightBelowPx)}px`;
+  input.scrollTop = scrolledTopPx;
+}
+
+function collapseInput(input) {
+  input.classList.remove('is-expanded', 'is-upward');
+  Object.assign(input.style, { width: '', left: '', height: '' });
+}
+
+// 머리글과 고정된 별칭·삭제 열을 뺀, 값이 보이는 영역
+function visibleFieldArea() {
+  const tableArea = document.querySelector('.table-area').getBoundingClientRect();
+  const aliasHeading = $('headings').firstElementChild.getBoundingClientRect();
+  const actionHeading = $('headings').lastElementChild.getBoundingClientRect();
+  return {
+    left: aliasHeading.right + EXPANDED_CELL_GAP_PX,
+    right: actionHeading.left - EXPANDED_CELL_GAP_PX,
+    top: aliasHeading.bottom + EXPANDED_CELL_GAP_PX,
+    bottom: tableArea.bottom - EXPANDED_CELL_GAP_PX,
+  };
+}
+
+// 값은 모두 한 줄이다. 붙여넣은 글의 줄바꿈은 뺀다
+function removeLineBreaks(input) {
+  if (!/[\r\n]/.test(input.value)) return;
+  const caretIndex = input.value.slice(0, input.selectionStart).replace(/[\r\n]+/g, '').length;
+  input.value = input.value.replace(/[\r\n]+/g, '');
+  input.setSelectionRange(caretIndex, caretIndex);
 }
 
 function changeCell(row, column, newValue) {
@@ -178,8 +227,10 @@ function changeCell(row, column, newValue) {
 }
 
 function setCellValue(row, column, newValue) {
-  row.fieldElements[column.name].value = newValue;
+  const fieldElement = row.fieldElements[column.name];
+  fieldElement.value = newValue;
   changeCell(row, column, newValue);
+  if (fieldElement === document.activeElement && column.kind !== 'select') expandInput(fieldElement);
 }
 
 function refreshCell(row, column) {
@@ -192,14 +243,14 @@ function refreshCell(row, column) {
 
 const isChanged = (row, column) => row.values[column.name] !== row.savedValues[column.name];
 
-// Enter·↓ 아래 줄, Shift+Enter·↑ 위 줄, Esc 저장된 값으로. 한글을 조합하는 중의 Enter 는 글자를 확정하는 키라 넘어간다
+// Enter·↓ 아래 줄, Shift+Enter·↑ 위 줄, Esc 저장된 값으로. 여러 줄로 펼친 셀에서 ↑·↓ 는 셀 안에서 움직인다. 한글을 조합하는 중의 Enter 는 글자를 확정하는 키라 넘어간다
 function handleCellKey(event, row, column) {
   if (event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey) return;
-  const isSelect = column.kind === 'select';
+  const usesArrowKeys = column.kind === 'select' || event.target.classList.contains('is-expanded');
   if (event.key === 'Escape') setCellValue(row, column, row.savedValues[column.name]);
   else if (event.key === 'Enter') moveToRow(event, row, column, event.shiftKey ? -1 : 1);
-  else if (event.key === 'ArrowDown' && !isSelect) moveToRow(event, row, column, 1);
-  else if (event.key === 'ArrowUp' && !isSelect) moveToRow(event, row, column, -1);
+  else if (event.key === 'ArrowDown' && !usesArrowKeys) moveToRow(event, row, column, 1);
+  else if (event.key === 'ArrowUp' && !usesArrowKeys) moveToRow(event, row, column, -1);
 }
 
 function moveToRow(event, row, column, step) {
